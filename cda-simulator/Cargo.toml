@@ -1,0 +1,83 @@
+# Copyright (c) 2025 The Contributors to Eclipse OpenSOVD (see CONTRIBUTORS)
+#
+# See the NOTICE file(s) distributed with this work for additional
+# information regarding copyright ownership.
+#
+# This program and the accompanying materials are made available under the
+# terms of the Apache License Version 2.0 which is available at
+# https://www.apache.org/licenses/LICENSE-2.0
+#
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "cda-simulator"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+description = "MDD-based ECU Simulator for testing CAN/ISO-TP diagnostic operations"
+homepage.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "cda-simulator"
+path = "src/main.rs"
+
+[lib]
+name = "cda_simulator"
+path = "src/lib.rs"
+
+[dependencies]
+# Internal dependencies
+cda-database = { workspace = true }
+cda-interfaces = { workspace = true }
+cda-tracing = { workspace = true }
+
+# CLI arguments
+clap = { workspace = true, features = ["derive"] }
+
+# Async runtime
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "io-util",
+    "time",
+    "signal",
+    "sync",
+] }
+
+# CAN / ISO-TP
+tokio-socketcan-isotp = "0.2"
+
+# REST API
+axum = { workspace = true, features = ["macros", "json", "http1", "tokio"] }
+tower-http = { workspace = true, features = ["trace"] }
+
+# OpenAPI / Swagger UI
+aide = { workspace = true, features = [
+  "axum",
+  "swagger",
+  "axum-json",
+  "macros",
+] }
+schemars = { workspace = true }
+
+# Serialization
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+# Error handling
+thiserror = { workspace = true }
+
+# Logging
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
+
+# Utilities
+hex = { workspace = true }
+
+[features]
+default = []
+dlt-tracing = ["cda-interfaces/dlt-tracing", "cda-tracing/dlt-tracing"]

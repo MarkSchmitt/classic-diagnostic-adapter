@@ -28,6 +28,7 @@ members = [
   "cda-main",
   "cda-tracing",
   "cda-plugin-security",
+  "cda-simulator",
   "integration-tests",
 ]
 
@@ -42,6 +43,7 @@ cda-database = { path = "cda-database" }
 cda-plugin-security = { path = "cda-plugin-security" }
 cda-sovd = { path = "cda-sovd" }
 cda-tracing = { path = "cda-tracing" }
+cda-simulator = { path = "cda-simulator" }
 sovd-interfaces = { path = "cda-sovd-interfaces" }
 
 # ---- common crates ----
