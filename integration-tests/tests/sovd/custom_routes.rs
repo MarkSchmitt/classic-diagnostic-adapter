@@ -18,7 +18,10 @@ use axum::{Json, http::StatusCode};
 use cda_comm_doip::config::DoipConfig;
 use cda_sovd::RouteProvider;
 use futures::FutureExt;
-use opensovd_cda_lib::{DatabaseMap, FileManagerMap, config::configfile::ServerConfig};
+use opensovd_cda_lib::{
+    DatabaseMap, FileManagerMap,
+    config::configfile::{Configuration, ServerConfig},
+};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
@@ -109,9 +112,13 @@ async fn test_custom_demo_endpoint() {
         gateway_port,
         send_timeout_ms: 5000,
     };
+    let config = Configuration {
+        doip: doip_config,
+        ..Configuration::default()
+    };
     let gateway = opensovd_cda_lib::create_diagnostic_gateway(
         Arc::clone(&databases),
-        &doip_config,
+        &config,
         variant_tx,
         shutdown_signal.clone(),
     )

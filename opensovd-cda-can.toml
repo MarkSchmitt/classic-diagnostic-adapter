@@ -1,0 +1,61 @@
+# Copyright (c) 2025 The Contributors to Eclipse OpenSOVD (see CONTRIBUTORS)
+#
+# See the NOTICE file(s) distributed with this work for additional
+# information regarding copyright ownership.
+#
+# This program and the accompanying materials are made available under the
+# terms of the Apache License Version 2.0 which is available at
+# https://www.apache.org/licenses/LICENSE-2.0
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Example configuration for CAN bus transport
+# This configuration enables CAN communication while keeping DoIP optional
+
+databases_path = "./mdds"
+flash_files_path = "./flash"
+onboard_tester = false
+
+[server]
+address = "0.0.0.0"
+port = 20002
+
+# DoIP configuration (optional - comment out to disable DoIP transport)
+# Uncomment if you want to enable DoIP alongside CAN
+# [doip]
+# tester_address = "10.2.1.240"
+# tester_subnet = "255.255.0.0"
+# gateway_port = 13400
+# send_timeout_ms = 1000
+
+# CAN bus configuration
+[can]
+# CAN interface name (e.g., "vxcan0", "can0", "vcan0")
+interface = "vxcan0"
+
+# Response timeout in milliseconds (default: 2000ms)
+response_timeout_ms = 2000
+
+# Probe timeout in milliseconds for ECU discovery (default: 100ms)
+probe_timeout_ms = 100
+
+# Optional: explicit CAN ID mappings
+# Use this to override CAN IDs from MDD files or when MDD doesn't contain them
+# [[can.ecu_mappings]]
+# ecu_name = "BMS453"
+# request_id = 0x79B    # 1947 decimal - Physical request CAN ID
+# response_id = 0x7BB   # 1979 decimal - Physical response CAN ID
+
+# You can add more ECU mappings as needed:
+# [[can.ecu_mappings]]
+# ecu_name = "AnotherECU"
+# request_id = 0x700
+# response_id = 0x708
+
+[logging.otel]
+enabled = false
+
+# Uncomment to enable OpenTelemetry tracing
+# [logging.otel]
+# enabled = true
+# endpoint = "http://localhost:4317"

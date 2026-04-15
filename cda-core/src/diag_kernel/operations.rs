@@ -76,8 +76,10 @@ fn compu_lookup(
                     DiagServiceError::InvalidDatabase("Missing rational coefficients".to_owned()),
                 )?;
 
+                // Linear scaling formula: val = (num0 + lookup_val * num1) / denom
+                // Supports: 2 numerators with 0 or 1 denominator
                 if rational_coefficients.numerator.len() == 2
-                    && rational_coefficients.denominator.is_empty()
+                    && rational_coefficients.denominator.len() <= 1
                 {
                     let lookup_val: f64 = lookup.try_into()?;
                     let num0 = *rational_coefficients.numerator.first().ok_or(
@@ -86,11 +88,12 @@ fn compu_lookup(
                     let num1 = *rational_coefficients.numerator.get(1).ok_or(
                         DiagServiceError::InvalidDatabase("Missing numerator[1]".to_owned()),
                     )?;
-                    let val = num0 + lookup_val * num1;
+                    let denom = *rational_coefficients.denominator.first().unwrap_or(&1.0);
+                    let val = (num0 + lookup_val * num1) / denom;
                     DiagDataValue::from_number(&val, diag_type)
                 } else {
                     Err(DiagServiceError::InvalidDatabase(format!(
-                        "Invalid linear coefficients expected 2 numerators and 0 denominators, \
+                        "Invalid linear coefficients: expected 2 numerators and 0-1 denominators, \
                          got {} numerators and {} denominators",
                         rational_coefficients.numerator.len(),
                         rational_coefficients.denominator.len()

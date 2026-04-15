@@ -119,6 +119,7 @@ async fn initialize_runtime() -> Result<TestRuntime, TestingError> {
             gateway_port,
             send_timeout_ms: 1000,
         },
+        can: None,
         logging: LoggingConfig::default(),
         onboard_tester: true,
         databases_path,
@@ -165,6 +166,9 @@ fn start_cda(config: Configuration) {
     TOKIO_RUNTIME.spawn(async move {
         tracing::info!("Starting CDA...");
 
+        // Clone config for create_diagnostic_gateway; load_databases consumes parts of config
+        let config_for_gateway = config.clone();
+
         let database_path = config.databases_path.clone();
         let flash_files_path = config.flash_files_path.clone();
         let protocol = cda_interfaces::Protocol::DoIpDobt;
@@ -197,7 +201,7 @@ fn start_cda(config: Configuration) {
         let databases = Arc::new(databases);
         let diagnostic_gateway = match opensovd_cda_lib::create_diagnostic_gateway(
             Arc::clone(&databases),
-            &config.doip,
+            &config_for_gateway,
             variant_detection_tx,
             clonable_shutdown_signal.clone(),
         )

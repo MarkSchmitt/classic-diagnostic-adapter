@@ -222,10 +222,10 @@ pub fn load_proto_data(
                                 decompressor,
                             );
 
-                            let mut decoded = Vec::new();
-                            decoder.read_to_end(&mut decoded).ok()?;
+                            let mut decompressed = Vec::new();
+                            decoder.read_to_end(&mut decompressed).ok()?;
 
-                            Some(decoded)
+                            Some(decompressed)
                         } else {
                             None
                         };

@@ -40,6 +40,7 @@ use tokio::{
 };
 
 type EcuIdentifier = String;
+type EcuRequestLockKey = String;
 
 const UDS_RESPONSE_OFFSET: u8 = 0x40;
 
@@ -71,7 +72,7 @@ pub struct UdsManager<S: EcuGateway, R: DiagServiceResponse, T: EcuManager<Respo
     ecus: Arc<HashMap<String, RwLock<T>>>,
     gateway: S,
     data_transfers: Arc<Mutex<HashMap<EcuIdentifier, EcuDataTransfer>>>,
-    ecu_semaphores: Arc<Mutex<HashMap<u16, Arc<Semaphore>>>>,
+    ecu_semaphores: Arc<Mutex<HashMap<EcuRequestLockKey, Arc<Semaphore>>>>,
     tester_present_tasks: Arc<RwLock<HashMap<EcuIdentifier, TesterPresentTask>>>,
     _phantom: std::marker::PhantomData<R>,
 }
@@ -217,6 +218,7 @@ impl<S: EcuGateway, R: DiagServiceResponse, T: EcuManager<Response = R>> UdsMana
         let ecu = self.ecu_manager(ecu_name)?;
         let (uds_params, transmission_params) = Self::ecu_send_params(ecu).await;
         let ecu_logical_address = ecu.read().await.logical_address();
+        let ecu_request_lock_key = ecu.read().await.request_lock_key();
 
         // todo: what timeout should we use to wait till the ecu is 'free'?
         let semaphore = {
@@ -224,16 +226,24 @@ impl<S: EcuGateway, R: DiagServiceResponse, T: EcuManager<Response = R>> UdsMana
                 self.ecu_semaphores
                     .lock()
                     .await
-                    .entry(ecu_logical_address)
+                    .entry(ecu_request_lock_key.clone())
                     .or_insert_with(|| Arc::new(Semaphore::new(1))),
             )
         };
+
+        tracing::trace!(
+            ecu = ecu_name,
+            logical_address = ecu_logical_address,
+            request_lock_key = %ecu_request_lock_key,
+            "Acquiring ECU request lock"
+        );
 
         let ecu_sem = tokio::time::timeout(Duration::from_secs(10), semaphore.acquire())
             .await
             .map_err(|_| {
                 tracing::error!(
                     ecu = ecu_name,
+                    request_lock_key = %ecu_request_lock_key,
                     "Timeout waiting for ecu to become available for requests."
                 );
                 DiagServiceError::Timeout
@@ -1470,21 +1480,21 @@ impl<S: EcuGateway, R: DiagServiceResponse, T: EcuManager<Response = R>> UdsEcu
     async fn detect_variant(&self, ecu_name: &str) -> Result<(), DiagServiceError> {
         let ecu = self.ecu_manager(ecu_name)?;
 
+        // TODO: This is a temporary fix for BMS453. The variant detection requests
+        // contain the DiagComm short_name (e.g., "Identification_RenaultR2"), which
+        // must be used directly for the service lookup. The previous code incorrectly
+        // split the name at the first underscore, causing lookup failures.
+        // This needs to be revisited for a more general solution.
         let requests = ecu
             .read()
             .await
             .get_variant_detection_requests()
             .iter()
             .map(|req| {
-                let name = req
-                    .split_once('_')
-                    .map_or(req.as_str(), |(name, _)| name)
-                    .to_owned();
-
                 let service = DiagComm {
-                    name: name.clone(),
+                    name: req.clone(),
                     type_: DiagCommType::Data,
-                    lookup_name: None,
+                    lookup_name: Some(req.clone()),
                 };
                 Ok((req.to_owned(), service))
             })

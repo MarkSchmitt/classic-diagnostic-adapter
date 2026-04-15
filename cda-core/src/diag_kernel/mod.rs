@@ -234,25 +234,48 @@ pub fn into_db_protocol(
     database: &datatypes::DiagnosticDatabase,
     protocol: cda_interfaces::Protocol,
 ) -> Result<datatypes::Protocol<'_>, DiagServiceError> {
-    let protocol = database
+    // For CAN protocol, try multiple common protocol names
+    let protocol_names = match protocol {
+        cda_interfaces::Protocol::Can => {
+            vec!["UDS_CAN", "ISO_11898_2_DWCAN", "ISO_11898_3_DWFTCAN", "CAN"]
+        }
+        _ => vec![protocol.value()],
+    };
+
+    let protocols: Vec<_> = database
         .diag_layers()?
         .iter()
         .flat_map(|dl| dl.com_param_refs().into_iter().flatten())
         .filter_map(|cp_ref| cp_ref.protocol())
-        .find(|p| {
+        .collect();
+
+    // Try each protocol name
+    for name in &protocol_names {
+        if let Some(p) = protocols.iter().find(|p| {
             p.diag_layer()
                 .and_then(|dl| dl.short_name())
-                .is_some_and(|sn| sn == protocol.value())
-        })
-        .map(datatypes::Protocol)
-        .ok_or_else(|| {
-            DiagServiceError::InvalidDatabase(format!(
-                "Protocol {} not found in database",
-                protocol.value()
-            ))
-        })?;
+                .is_some_and(|sn| sn == *name)
+        }) {
+            return Ok(datatypes::Protocol(*p));
+        }
+    }
 
-    Ok(protocol)
+    // For CAN, if no protocol found but we have protocols in the database,
+    // just use the first one (MDD might not have proper protocol names)
+    if matches!(protocol, cda_interfaces::Protocol::Can) && !protocols.is_empty() {
+        tracing::warn!(
+            "CAN protocol not found by name, using first available protocol in database"
+        );
+        return Ok(datatypes::Protocol(
+            *protocols.first().expect("protocols checked non-empty"),
+        ));
+    }
+
+    Err(DiagServiceError::InvalidDatabase(format!(
+        "Protocol {} not found in database (tried: {})",
+        protocol.value(),
+        protocol_names.join(", ")
+    )))
 }
 
 impl Serialize for DiagDataValue {

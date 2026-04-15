@@ -67,6 +67,11 @@ pub struct EcuManager<S: SecurityPlugin> {
     connection_retry_delay: Duration,
     connection_retry_attempts: u32,
 
+    // CAN-specific COM params
+    can_request_id: Option<u32>,
+    can_response_id: Option<u32>,
+    can_functional_id: Option<u32>,
+
     variant_detection: variant_detection::VariantDetection,
     variant_index: Option<usize>,
     variant: EcuVariant,
@@ -163,6 +168,17 @@ impl<S: SecurityPlugin> cda_interfaces::EcuManager for EcuManager<S> {
 
     fn protocol(&self) -> Protocol {
         self.protocol
+    }
+
+    fn request_lock_key(&self) -> String {
+        if let (Some(request_id), Some(response_id)) = (self.can_request_id, self.can_response_id) {
+            return format!("can:0x{request_id:03X}->0x{response_id:03X}");
+        }
+
+        format!(
+            "logical:0x{:04X}@0x{:04X}",
+            self.logical_gateway_address, self.logical_address
+        )
     }
 
     fn is_loaded(&self) -> bool {
@@ -849,23 +865,34 @@ impl<S: SecurityPlugin> cda_interfaces::EcuManager for EcuManager<S> {
     }
 
     fn get_components_data_info(&self) -> Vec<ComponentDataInfo> {
-        self.get_diag_layer_all_variants()
-            .iter()
-            .filter_map(|dl| dl.diag_services())
-            .flat_map(|svcs| svcs.iter())
+        let mut seen = HashSet::default();
+        let base_variant = self.diag_database.base_variant().ok();
+
+        self.variant()
+            .and_then(|v| v.diag_layer().and_then(|dl| dl.diag_services()))
+            .into_iter()
+            .flatten()
+            .chain(
+                base_variant
+                    .and_then(|v| v.diag_layer().and_then(|dl| dl.diag_services()))
+                    .into_iter()
+                    .flatten(),
+            )
             .map(datatypes::DiagService)
+            .chain(self.find_ecu_shared_services().into_iter().flatten())
             .filter_map(|service| {
                 let diag_comm = service.diag_comm()?;
                 let short_name = diag_comm.short_name()?;
                 if !short_name.ends_with("_Read") {
                     return None;
                 }
+                let id = short_name.replace("_Read", "").to_lowercase();
+                if !seen.insert(id.clone()) {
+                    return None;
+                }
                 Some(ComponentDataInfo {
                     category: diag_comm.semantic().unwrap_or_default().to_owned(),
-                    id: diag_comm
-                        .short_name()
-                        .map(|s| s.replace("_Read", "").to_lowercase())
-                        .unwrap_or_default(),
+                    id,
                     name: diag_comm
                         .long_name()
                         .and_then(|ln| ln.value().map(|v| v.to_owned().replace(" Read", "")))
@@ -876,19 +903,32 @@ impl<S: SecurityPlugin> cda_interfaces::EcuManager for EcuManager<S> {
     }
 
     fn get_components_single_ecu_jobs_info(&self) -> Vec<ComponentDataInfo> {
-        self.get_diag_layer_all_variants()
-            .iter()
-            .filter_map(|dl| dl.single_ecu_jobs())
-            .flat_map(|jobs| jobs.iter())
+        let mut seen = HashSet::default();
+        let base_variant = self.diag_database.base_variant().ok();
+
+        self.variant()
+            .and_then(|v| v.diag_layer().and_then(|dl| dl.single_ecu_jobs()))
+            .into_iter()
+            .flatten()
+            .chain(
+                base_variant
+                    .and_then(|v| v.diag_layer().and_then(|dl| dl.single_ecu_jobs()))
+                    .into_iter()
+                    .flatten(),
+            )
             .filter_map(|job| {
                 let diag_comm = job.diag_comm()?;
                 let semantic = diag_comm.semantic()?;
+                let id = diag_comm
+                    .short_name()
+                    .map(|n| n.strip_suffix("_Read").unwrap_or(n).to_lowercase())
+                    .unwrap_or_default();
+                if !seen.insert(id.clone()) {
+                    return None;
+                }
                 Some(ComponentDataInfo {
                     category: semantic.to_lowercase(),
-                    id: diag_comm
-                        .short_name()
-                        .map(|n| n.strip_suffix("_Read").unwrap_or(n).to_lowercase())
-                        .unwrap_or_default(),
+                    id,
                     name: diag_comm
                         .long_name()
                         .and_then(|ln| ln.value().map(ToOwned::to_owned))
@@ -1394,7 +1434,84 @@ impl<S: SecurityPlugin> cda_interfaces::DoipComParamProvider for EcuManager<S> {
     }
 }
 
+impl<S: SecurityPlugin> cda_interfaces::CanComParamProvider for EcuManager<S> {
+    fn can_request_id(&self) -> Option<u32> {
+        self.can_request_id
+    }
+
+    fn can_response_id(&self) -> Option<u32> {
+        self.can_response_id
+    }
+
+    fn can_functional_id(&self) -> Option<u32> {
+        self.can_functional_id
+    }
+}
+
 impl<S: SecurityPlugin> EcuManager<S> {
+    #[allow(clippy::type_complexity)]
+    /// Extract CAN IDs from `CP_UniqueRespIdTable` complex value
+    ///
+    /// CAN IDs are often stored nested inside a complex COM parameter called
+    /// `CP_UniqueRespIdTable`, which contains fields like
+    /// `CP_CanPhysReqId`, `CP_CanRespUSDTId`, etc.
+    fn extract_can_ids_from_unique_resp_table(
+        database: &cda_database::datatypes::DiagnosticDatabase,
+        protocol: &datatypes::Protocol,
+        com_params: &cda_interfaces::datatypes::ComParams,
+    ) -> Result<(Option<u32>, Option<u32>, Option<u32>), DiagServiceError> {
+        use cda_interfaces::datatypes::ComParamValue;
+
+        // Lookup the CP_UniqueRespIdTable complex value
+        let unique_resp_table = datatypes::lookup(database, &protocol.0, "CP_UniqueRespIdTable")?;
+
+        // Extract nested values
+        if let ComParamValue::Complex(entries) = unique_resp_table {
+            let request_id = entries
+                .get(&com_params.can.physical_request_id.name)
+                .and_then(|v| {
+                    if let ComParamValue::Simple(s) = v {
+                        s.value.parse::<u32>().ok()
+                    } else {
+                        None
+                    }
+                });
+
+            let response_id = entries
+                .get(&com_params.can.physical_response_id.name)
+                .and_then(|v| {
+                    if let ComParamValue::Simple(s) = v {
+                        s.value.parse::<u32>().ok()
+                    } else {
+                        None
+                    }
+                });
+
+            let functional_id = entries
+                .get(&com_params.can.functional_id.name)
+                .and_then(|v| {
+                    if let ComParamValue::Simple(s) = v {
+                        s.value.parse::<u32>().ok()
+                    } else {
+                        None
+                    }
+                });
+
+            tracing::debug!(
+                ?request_id,
+                ?response_id,
+                ?functional_id,
+                "Extracted CAN IDs from CP_UniqueRespIdTable"
+            );
+
+            Ok((request_id, response_id, functional_id))
+        } else {
+            Err(DiagServiceError::InvalidDatabase(
+                "CP_UniqueRespIdTable is not a complex value".to_owned(),
+            ))
+        }
+    }
+
     /// Load diagnostic database for given path
     ///
     /// The created `DiagServiceManager` stores the loaded database as well as some
@@ -1515,6 +1632,26 @@ impl<S: SecurityPlugin> EcuManager<S> {
         let connection_retry_attempts =
             database.find_com_param(&data_protocol, &com_params.doip.connection_retry_attempts);
 
+        // CAN-specific COM params (optional, may not be present in MDD)
+        // CAN IDs are often nested inside CP_UniqueRespIdTable complex value
+        let (can_request_id, can_response_id, can_functional_id) =
+            Self::extract_can_ids_from_unique_resp_table(&database, &data_protocol, com_params)
+                .unwrap_or_else(|e| {
+                    tracing::debug!(
+                        error = %e,
+                        "Failed to extract CAN IDs from \
+                         CP_UniqueRespIdTable, trying top-level lookup"
+                    );
+                    // Fallback to direct lookup for MDDs that store CAN IDs at top level
+                    (
+                        database
+                            .find_com_param(&data_protocol, &com_params.can.physical_request_id),
+                        database
+                            .find_com_param(&data_protocol, &com_params.can.physical_response_id),
+                        database.find_com_param(&data_protocol, &com_params.can.functional_id),
+                    )
+                });
+
         let tester_present_addr_mode =
             database.find_com_param(&data_protocol, &com_params.uds.tester_present_addr_mode);
 
@@ -1596,6 +1733,9 @@ impl<S: SecurityPlugin> EcuManager<S> {
             connection_timeout,
             connection_retry_delay,
             connection_retry_attempts,
+            can_request_id,
+            can_response_id,
+            can_functional_id,
             variant_detection,
             variant_index: None,
             variant: EcuVariant {
@@ -1640,29 +1780,6 @@ impl<S: SecurityPlugin> EcuManager<S> {
         let idx = self.variant_index?;
         let variants = self.diag_database.ecu_data().ok()?.variants()?;
         Some(variants.get(idx).into())
-    }
-
-    #[tracing::instrument(skip_all,
-        fields(
-            dlt_context = dlt_ctx!("CORE"),
-        )
-    )]
-    fn get_diag_layer_all_variants(&self) -> Vec<datatypes::DiagLayer<'_>> {
-        let ecu_data = match self.diag_database.ecu_data() {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::warn!(error = ?e, "Failed to get ECU data");
-                return Vec::new();
-            }
-        };
-
-        ecu_data
-            .variants()
-            .into_iter()
-            .flat_map(|vars| vars.iter())
-            .filter_map(|variant| variant.diag_layer())
-            .map(datatypes::DiagLayer)
-            .collect::<Vec<_>>()
     }
 
     /// Lookup a diagnostic service by its diag comm definition.
@@ -1950,10 +2067,22 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 "Expected Reserved specific data".to_owned(),
             ))?;
 
+        let bit_pos = param.bit_position();
+        let bit_length = r.bit_length();
+
+        // Reserved parameters are placeholder bits, not actual numeric values.
+        // - ByteField: handles any length but requires bit_position == 0
+        // - UInt32: handles bit-level positions but limited to 32 bits
+        let data_type = if bit_pos == 0 {
+            datatypes::DataType::ByteField
+        } else {
+            datatypes::DataType::UInt32
+        };
+
         let coded_type = datatypes::DiagCodedType::new_high_low_byte_order(
-            datatypes::DataType::UInt32,
+            data_type,
             datatypes::DiagCodedTypeVariant::StandardLength(datatypes::StandardLengthType {
-                bit_length: r.bit_length(),
+                bit_length,
                 bit_mask: None,
                 condensed: false,
             }),
@@ -1962,7 +2091,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         let (param_data, bit_len) = coded_type.decode(
             uds_payload.data()?,
             param.byte_position() as usize,
-            param.bit_position() as usize,
+            bit_pos as usize,
         )?;
 
         data.insert(
@@ -1970,7 +2099,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
             DiagDataTypeContainer::RawContainer(DiagDataTypeContainerRaw {
                 data: param_data,
                 bit_len,
-                data_type: datatypes::DataType::UInt32,
+                data_type,
                 compu_method: None,
             }),
         );
@@ -5668,9 +5797,9 @@ mod tests {
         is_base: bool,
         name: String,
         state: EcuState,
-        ecu_manger: Option<super::EcuManager<DefaultSecurityPluginData>>,
+        ecu_manager_opt: Option<super::EcuManager<DefaultSecurityPluginData>>,
     ) {
-        let mut ecu_manager = ecu_manger.unwrap_or(create_ecu_manager_variant_detection());
+        let mut ecu_manager = ecu_manager_opt.unwrap_or_else(create_ecu_manager_variant_detection);
 
         let response = create_variant_response(
             "ReadVariantData",

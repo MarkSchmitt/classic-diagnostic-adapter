@@ -31,6 +31,7 @@ path = "src/lib.rs"
 
 [dependencies]
 cda-core = { workspace = true }
+cda-comm-can = { workspace = true }
 cda-comm-doip = { workspace = true }
 cda-comm-uds = { workspace = true }
 cda-database = { workspace = true }
@@ -84,4 +85,4 @@ openssl-vendored = [
   "cda-comm-doip/openssl-vendored",
   "cda-comm-uds/openssl-vendored",
 ]
-dlt-tracing = ["cda-tracing/dlt-tracing"]
+dlt-tracing = ["cda-tracing/dlt-tracing", "cda-comm-can/dlt-tracing"]

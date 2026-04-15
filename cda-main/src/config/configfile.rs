@@ -11,6 +11,7 @@
 * SPDX-License-Identifier: Apache-2.0
 */
 
+pub use cda_comm_can::config::CanConfig;
 pub use cda_comm_doip::config::DoipConfig;
 use cda_interfaces::{
     DiagServiceError,
@@ -24,6 +25,10 @@ use serde::{Deserialize, Serialize};
 pub struct Configuration {
     pub server: ServerConfig,
     pub doip: DoipConfig,
+    /// Optional CAN bus transport configuration.
+    /// When enabled, the adapter can communicate with ECUs over CAN bus.
+    #[serde(default)]
+    pub can: Option<CanConfig>,
     pub logging: cda_tracing::LoggingConfig,
     pub onboard_tester: bool,
     pub databases_path: String,
@@ -62,6 +67,7 @@ impl Default for Configuration {
                 gateway_port: 13400,
                 send_timeout_ms: 1000,
             },
+            can: None, // CAN is disabled by default
             logging: cda_tracing::LoggingConfig::default(),
             com_params: ComParams::default(),
             database_naming_convention: DatabaseNamingConvention::default(),
@@ -234,6 +240,66 @@ long_name_affixes = [ "Read ", "Write_ " ]
             .merge(Toml::string(config_str));
         let config: Configuration = figment.extract()?;
         assert!(config.validate_sanity().is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn load_config_toml_with_can() -> Result<(), Box<dyn std::error::Error>> {
+        let config_str = r#"
+databases_path = "/app/database"
+flash_files_path = "/app/flash"
+
+[can]
+interface = "vcan0"
+response_timeout_ms = 3000
+probe_timeout_ms = 200
+
+[[can.probe_fallbacks]]
+name = "read-vin"
+payload_hex = "22F190"
+
+[[can.ecu_mappings]]
+ecu_name = "BMS453"
+request_id = 1947
+response_id = 1979
+"#;
+
+        let figment = Figment::from(Serialized::defaults(Configuration::default()))
+            .merge(Toml::string(config_str));
+        let config: Configuration = figment.extract()?;
+        config.validate_sanity().map_err(|err| err.to_string())?;
+
+        // Verify CAN config was parsed
+        assert!(config.can.is_some());
+        let can = config.can.unwrap();
+        assert_eq!(can.interface, "vcan0");
+        assert_eq!(can.response_timeout_ms, 3000);
+        assert_eq!(can.probe_timeout_ms, 200);
+        assert_eq!(can.probe_fallbacks.len(), 1);
+        let probe = can.probe_fallbacks.first().expect("len checked");
+        assert_eq!(probe.name.as_deref(), Some("read-vin"));
+        assert_eq!(probe.payload_hex, "22F190");
+        assert_eq!(can.ecu_mappings.len(), 1);
+        let mapping = can.ecu_mappings.first().expect("len checked");
+        assert_eq!(mapping.ecu_name, "BMS453");
+        assert_eq!(mapping.request_id, 0x79B); // 1947 decimal
+        assert_eq!(mapping.response_id, 0x7BB); // 1979 decimal
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn load_config_toml_without_can() -> Result<(), Box<dyn std::error::Error>> {
+        let config_str = r#"
+databases_path = "/app/database"
+flash_files_path = "/app/flash"
+"#;
+
+        let figment = Figment::from(Serialized::defaults(Configuration::default()))
+            .merge(Toml::string(config_str));
+        let config: Configuration = figment.extract()?;
+
+        // CAN should be None when not configured
+        assert!(config.can.is_none());
         Ok(())
     }
 }

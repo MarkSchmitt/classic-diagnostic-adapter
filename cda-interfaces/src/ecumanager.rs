@@ -47,7 +47,7 @@ pub struct EcuVariant {
 pub enum Protocol {
     DoIp,
     DoIpDobt,
-    // todo: other protocols
+    Can,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +95,13 @@ pub trait EcuManager:
 
     #[must_use]
     fn protocol(&self) -> Protocol;
+
+    /// Stable key used to serialize requests that must not overlap on the same transport target.
+    ///
+    /// For CAN this should ideally reflect the physical request/response IDs, while for `DoIP` it
+    /// can be based on the gateway/logical address pair.
+    #[must_use]
+    fn request_lock_key(&self) -> String;
 
     #[must_use]
     fn is_loaded(&self) -> bool;
@@ -283,6 +290,7 @@ impl Protocol {
         match self {
             Protocol::DoIp => "UDS_Ethernet_DoIP",
             Protocol::DoIpDobt => "UDS_Ethernet_DoIP_DOBT",
+            Protocol::Can => "UDS_CAN",
         }
     }
 }

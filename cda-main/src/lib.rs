@@ -13,7 +13,8 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use cda_comm_doip::{DoipDiagGateway, config::DoipConfig};
+use cda_comm_can::{CanDiagGateway, MultiTransportGateway, error::CanGatewaySetupError};
+use cda_comm_doip::DoipDiagGateway;
 use cda_comm_uds::UdsManager;
 use cda_core::{DiagServiceResponseStruct, EcuManager};
 use cda_database::{FileManager, ProtoLoadConfig};
@@ -26,6 +27,7 @@ use cda_interfaces::{
 };
 use cda_plugin_security::{SecurityPlugin, SecurityPluginLoader};
 use cda_sovd::{RouteProvider, WebServerConfig};
+use thiserror::Error;
 use tokio::{
     signal,
     sync::{RwLock, mpsc},
@@ -33,6 +35,19 @@ use tokio::{
 use tracing::Instrument;
 
 pub mod config;
+
+/// Error type for gateway setup that can handle both `DoIP` and `CAN` errors.
+#[derive(Error, Debug)]
+pub enum GatewaySetupError {
+    #[error("DoIP gateway setup failed: {0}")]
+    DoipError(#[from] DoipGatewaySetupError),
+
+    #[error("CAN gateway setup failed: {0}")]
+    CanError(#[from] CanGatewaySetupError),
+
+    #[error("No transport configured: at least one of DoIP or CAN must be configured")]
+    NoTransportConfigured,
+}
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -176,6 +191,20 @@ async fn mark_duplicate_ecus_by_address<S: SecurityPlugin>(
         let db = db_lock.read().await;
         let logical_address = db.logical_address();
         let gateway_address = db.logical_gateway_address();
+
+        // A logical address of 0 means the DoIP logical address could not be resolved
+        // from the MDD and we fell back to the configured default. Treating that as a
+        // real address incorrectly groups unrelated CAN-only ECUs as duplicates.
+        if !has_resolved_logical_address(logical_address) {
+            tracing::debug!(
+                ecu = %name,
+                gateway_address,
+                logical_address,
+                "Skipping duplicate detection for unresolved logical address"
+            );
+            continue;
+        }
+
         ecus_by_address
             .entry(gateway_address)
             .or_default()
@@ -205,6 +234,10 @@ async fn mark_duplicate_ecus_by_address<S: SecurityPlugin>(
             }
         }
     }
+}
+
+fn has_resolved_logical_address(logical_address: u16) -> bool {
+    logical_address != 0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -394,8 +427,11 @@ async fn check_duplicate_ecu_names<S: SecurityPlugin>(
     }
 }
 
-type UdsManagerType<S> =
-    UdsManager<DoipDiagGateway<EcuManager<S>>, DiagServiceResponseStruct, EcuManager<S>>;
+type UdsManagerType<S> = UdsManager<
+    MultiTransportGateway<EcuManager<S>, DoipDiagGateway<EcuManager<S>>>,
+    DiagServiceResponseStruct,
+    EcuManager<S>,
+>;
 
 /// Creates a new UDS manager for the webserver.
 // type alias does not allow specifying hasher, we set the hasher globally.
@@ -407,18 +443,23 @@ type UdsManagerType<S> =
     )
 )]
 pub fn create_uds_manager<S: SecurityPlugin>(
-    gateway: DoipDiagGateway<EcuManager<S>>,
+    gateway: MultiTransportGateway<EcuManager<S>, DoipDiagGateway<EcuManager<S>>>,
     databases: Arc<HashMap<String, RwLock<EcuManager<S>>>>,
     variant_detection_receiver: mpsc::Receiver<Vec<String>>,
 ) -> UdsManagerType<S> {
     UdsManager::new(gateway, databases, variant_detection_receiver)
 }
 
-/// Creates a new diagnostic gateway for the webserver.
+/// Creates a new multi-transport diagnostic gateway for the webserver.
+///
+/// This gateway can route diagnostic messages over `DoIP` and/or `CAN` bus,
+/// depending on which transports are configured. At least one transport
+/// must be configured.
+///
 /// # Errors
-/// Returns a string error if the gateway cannot be initialized.
+/// Returns an error if gateway initialization fails or no transports are configured.
 #[tracing::instrument(
-    skip(databases, variant_detection, shutdown_signal),
+    skip(databases, config, variant_detection, shutdown_signal),
     fields(
         database_count = databases.len(),
         dlt_context = dlt_ctx!("MAIN"),
@@ -426,15 +467,65 @@ pub fn create_uds_manager<S: SecurityPlugin>(
 )]
 pub async fn create_diagnostic_gateway<S: SecurityPlugin>(
     databases: Arc<DatabaseMap<S>>,
-    doip_config: &DoipConfig,
+    config: &config::configfile::Configuration,
     variant_detection: mpsc::Sender<Vec<String>>,
     shutdown_signal: impl std::future::Future<Output = ()> + Send + Clone + 'static,
-) -> Result<DoipDiagGateway<EcuManager<S>>, DoipGatewaySetupError> {
-    DoipDiagGateway::new(doip_config, databases, variant_detection, shutdown_signal).await
+) -> Result<MultiTransportGateway<EcuManager<S>, DoipDiagGateway<EcuManager<S>>>, GatewaySetupError>
+{
+    let mut gateway = MultiTransportGateway::new(Arc::clone(&databases));
+
+    let mut has_transport = false;
+
+    // Initialize DoIP if configured
+    match DoipDiagGateway::new(
+        &config.doip,
+        Arc::clone(&databases),
+        variant_detection.clone(),
+        shutdown_signal.clone(),
+    )
+    .await
+    {
+        Ok(doip_gateway) => {
+            tracing::info!("DoIP transport initialized successfully");
+            gateway = gateway.with_doip(doip_gateway);
+            has_transport = true;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "DoIP initialization failed, continuing without DoIP");
+        }
+    }
+
+    // Initialize CAN if configured
+    if let Some(ref can_config) = config.can {
+        match CanDiagGateway::new(
+            can_config,
+            Arc::clone(&databases),
+            variant_detection.clone(),
+        )
+        .await
+        {
+            Ok(can_gateway) => {
+                tracing::info!("CAN transport initialized successfully");
+                gateway = gateway.with_can(can_gateway);
+                has_transport = true;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "CAN initialization failed, continuing without CAN");
+            }
+        }
+    } else {
+        tracing::debug!("CAN transport not configured");
+    }
+
+    if !has_transport {
+        return Err(GatewaySetupError::NoTransportConfigured);
+    }
+
+    Ok(gateway)
 }
 
 // type alias does not allow specifying hasher, we set the hasher globally.
-#[allow(clippy::implicit_hasher)]
+#[allow(clippy::implicit_hasher, clippy::type_complexity)]
 #[tracing::instrument(
     skip(file_managers, webserver_config, ecu_uds, shutdown_signal, custom_route_provider),
     fields(
@@ -450,7 +541,11 @@ pub fn start_webserver<
     flash_files_path: String,
     file_managers: HashMap<String, FileManager>,
     webserver_config: WebServerConfig,
-    ecu_uds: UdsManager<DoipDiagGateway<EcuManager<S>>, DiagServiceResponseStruct, EcuManager<S>>,
+    ecu_uds: UdsManager<
+        MultiTransportGateway<EcuManager<S>, DoipDiagGateway<EcuManager<S>>>,
+        DiagServiceResponseStruct,
+        EcuManager<S>,
+    >,
     shutdown_signal: impl std::future::Future<Output = ()> + Send + 'static,
     custom_route_provider: Option<R>,
 ) -> tokio::task::JoinHandle<Result<(), DoipGatewaySetupError>> {
@@ -491,5 +586,16 @@ pub async fn shutdown_signal() {
     tokio::select! {
         () = ctrl_c => {},
         () = terminate => {},
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_resolved_logical_address;
+
+    #[test]
+    fn unresolved_logical_address_is_not_treated_as_duplicate_candidate() {
+        assert!(!has_resolved_logical_address(0));
+        assert!(has_resolved_logical_address(0x1234));
     }
 }

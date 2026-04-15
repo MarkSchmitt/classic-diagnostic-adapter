@@ -19,7 +19,7 @@ use cda_sovd::DefaultRouteProvider;
 use cda_tracing::TracingSetupError;
 use clap::Parser;
 use futures::future::FutureExt;
-use opensovd_cda_lib::{config::configfile::ConfigSanity, shutdown_signal};
+use opensovd_cda_lib::{GatewaySetupError, config::configfile::ConfigSanity, shutdown_signal};
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -112,6 +112,16 @@ impl From<DoipGatewaySetupError> for AppError {
             DoipGatewaySetupError::ResourceError(_) => ResourceError(value.to_string()),
 
             DoipGatewaySetupError::ServerError(_) => ServerError(value.to_string()),
+        }
+    }
+}
+
+impl From<GatewaySetupError> for AppError {
+    fn from(value: GatewaySetupError) -> Self {
+        match value {
+            GatewaySetupError::DoipError(e) => e.into(),
+            GatewaySetupError::CanError(_) => InitializationFailed(value.to_string()),
+            GatewaySetupError::NoTransportConfigured => ConfigurationError(value.to_string()),
         }
     }
 }
@@ -216,7 +226,11 @@ async fn main() -> Result<(), AppError> {
 
     let flash_files_path = config.flash_files_path.clone();
 
-    let protocol = if config.onboard_tester {
+    // Determine protocol based on configuration
+    // Priority: CAN > DoIP with DOBT > DoIP
+    let protocol = if config.can.is_some() {
+        cda_interfaces::Protocol::Can
+    } else if config.onboard_tester {
         cda_interfaces::Protocol::DoIpDobt
     } else {
         cda_interfaces::Protocol::DoIp
@@ -225,9 +239,9 @@ async fn main() -> Result<(), AppError> {
     let (databases, file_managers) = opensovd_cda_lib::load_databases::<DefaultSecurityPluginData>(
         &database_path,
         protocol,
-        config.com_params,
-        config.database_naming_convention,
-        config.flat_buf,
+        config.com_params.clone(),
+        config.database_naming_convention.clone(),
+        config.flat_buf.clone(),
     )
     .await;
 
@@ -243,7 +257,7 @@ async fn main() -> Result<(), AppError> {
     let databases = Arc::new(databases);
     let diagnostic_gateway = match opensovd_cda_lib::create_diagnostic_gateway(
         Arc::clone(&databases),
-        &config.doip,
+        &config,
         variant_detection_tx,
         clonable_shutdown_signal.clone(),
     )
