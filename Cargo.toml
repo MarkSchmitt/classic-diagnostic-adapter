@@ -21,6 +21,7 @@ members = [
   "cda-interfaces",
   "cda-core",
   "cda-comm-doip",
+  "cda-comm-can",
   "cda-comm-uds",
   "cda-sovd",
   "cda-sovd-interfaces",
@@ -30,6 +31,7 @@ members = [
   "cda-health",
   "cda-extra",
   "cda-storage",
+  "cda-simulator",
   "integration-tests",
   "cda-build",
   "comm-mbedtls/mbedtls-sys",
@@ -42,6 +44,7 @@ opensovd_cda_lib = { path = "cda-main", package = "opensovd-cda" }
 cda-interfaces = { path = "cda-interfaces" }
 cda-core = { path = "cda-core" }
 cda-comm-doip = { path = "cda-comm-doip" }
+cda-comm-can = { path = "cda-comm-can" }
 cda-comm-uds = { path = "cda-comm-uds" }
 cda-database = { path = "cda-database" }
 cda-plugin-security = { path = "cda-plugin-security" }
@@ -50,6 +53,7 @@ cda-tracing = { path = "cda-tracing" }
 cda-health = { path = "cda-health" }
 cda-storage = { path = "cda-storage" }
 cda-extra = { path = "cda-extra" }
+cda-simulator = { path = "cda-simulator" }
 sovd-interfaces = { path = "cda-sovd-interfaces" }
 cda-build = { path = "cda-build" }
 mbedtls-sys = { path = "comm-mbedtls/mbedtls-sys" }
